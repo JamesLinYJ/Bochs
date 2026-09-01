@@ -7393,7 +7393,9 @@ int13_diskette_function(DS, ES, DI, SI, BP, ELDX, BX, DX, CX, AX, IP, CS, FLAGS)
   Bit8u  page, mode_register, val8, dor;
   Bit8u  return_status[7];
   Bit8u  drive_type, num_floppies, ah, spt;
-  Bit16u es, last_addr, maxCyl;
+  Bit8u  sector_size_code, end_of_track, gap_length, data_length;
+  Bit16u es, last_addr, maxCyl, dpt_offset, dpt_segment, sector_bytes;
+  Bit32u transfer_byte_count;
 
   //
   // DS has been set to 0x40 before call
@@ -7485,6 +7487,34 @@ BX_DEBUG_INT13_FL("floppy f00\n");
         goto floppy_return_success;
       }
 
+      // Snapshot the active diskette parameter table.  DOS and diskette
+      // drivers are allowed to replace INT 1Eh in order to describe media
+      // whose physical sector size or layout differs from the ROM default.
+      dpt_offset = read_word(0x0000, 0x0078);
+      dpt_segment = read_word(0x0000, 0x007a);
+      sector_size_code = read_byte(dpt_segment, dpt_offset + 3);
+      end_of_track = read_byte(dpt_segment, dpt_offset + 4);
+      gap_length = read_byte(dpt_segment, dpt_offset + 5);
+      data_length = read_byte(dpt_segment, dpt_offset + 6);
+
+      if (sector_size_code > 7) {
+        SET_AH(1);
+        set_diskette_ret_status(1);
+        SET_AL(0);
+        SET_CF();
+        return;
+      }
+
+      sector_bytes = 128 << sector_size_code;
+      transfer_byte_count = (Bit32u)num_sectors * sector_bytes;
+      if (transfer_byte_count > 0x10000UL) {
+        SET_AH(0x09);
+        set_diskette_ret_status(0x09);
+        SET_AL(0);
+        SET_CF();
+        return;
+      }
+
       //-----------------------------------
       // set up DMA controller for transfer
       //-----------------------------------
@@ -7500,7 +7530,7 @@ BX_DEBUG_INT13_FL("floppy f00\n");
         // in case of carry, adjust page by 1
         page++;
       }
-      base_count = (num_sectors * 512) - 1;
+      base_count = (Bit16u)(transfer_byte_count - 1);
 
       // check for 64K boundary overrun
       last_addr = base_address + base_count;
@@ -7576,10 +7606,10 @@ BX_DEBUG_INT13_FL("floppy f00\n");
       outb(PORT_FD_DATA, track);
       outb(PORT_FD_DATA, head);
       outb(PORT_FD_DATA, sector);
-      outb(PORT_FD_DATA, 2); // 512 byte sector size
-      outb(PORT_FD_DATA, sector + num_sectors - 1); // last sector to read/write on track
-      outb(PORT_FD_DATA, 0); // Gap length
-      outb(PORT_FD_DATA, 0xff); // Gap length
+      outb(PORT_FD_DATA, sector_size_code);
+      outb(PORT_FD_DATA, end_of_track);
+      outb(PORT_FD_DATA, gap_length);
+      outb(PORT_FD_DATA, data_length);
 
       // turn on interrupts
   ASM_START
